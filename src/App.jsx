@@ -3,6 +3,84 @@
 import './App.css'
 import { useEffect, useRef, useState } from 'react'
 
+// Serve receive formations: keyed by row number (1-6).
+// null = not yet captured, falls back to plain rotation positions.
+// SR1: Team B serves, Team A receives — only store TA (receiving) positions.
+// TB is placed by applyTBServeRow(row) automatically.
+const SR1_FORMATIONS = {
+  1: {
+    ta: {
+      'ta-p1': { left: '6.9%',  top: '85.6%' },
+      'ta-p2': { left: '13.9%', top: '75.4%' },
+      'ta-p3': { left: '43.1%', top: '26.3%' },
+      'ta-p4': { left: '33.4%', top: '12.9%' },
+      'ta-p5': { left: '17.7%', top: '22.5%' },
+      'ta-p6': { left: '14.7%', top: '47.5%' },
+    },
+  },
+  2: {
+    ta: {
+      'ta-p1': { left: '34.2%', top: '55.7%' },
+      'ta-p2': { left: '13.7%', top: '78.7%' },
+      'ta-p3': { left: '39.3%', top: '87.8%' },
+      'ta-p4': { left: '43.6%', top: '46.0%' },
+      'ta-p5': { left: '19.8%', top: '19.1%' },
+      'ta-p6': { left: '14.0%', top: '49.4%' },
+    },
+  },
+  3: {
+    ta: {
+      'ta-p1': { left: '35.5%', top: '19.1%' },
+      'ta-p2': { left: '13.2%', top: '48.6%' },
+      'ta-p3': { left: '13.7%', top: '78.7%' },
+      'ta-p4': { left: '31.8%', top: '88.9%' },
+      'ta-p5': { left: '19.9%', top: '19.8%' },
+      'ta-p6': { left: '44.2%', top: '11.7%' },
+    },
+  },
+  4: {
+    ta: {
+      'ta-p1': { left: '45.0%', top: '11.2%' },
+      'ta-p2': { left: '18.4%', top: '52.6%' },
+      'ta-p3': { left: '17.3%', top: '82.8%' },
+      'ta-p4': { left: '5.7%',  top: '88.5%' },
+      'ta-p5': { left: '19.1%', top: '22.7%' },
+      'ta-p6': { left: '35.4%', top: '19.9%' },
+    },
+  },
+  5: {
+    ta: {
+      'ta-p1': { left: '43.2%', top: '61.6%' },
+      'ta-p2': { left: '19.0%', top: '15.1%' },
+      'ta-p3': { left: '16.9%', top: '44.9%' },
+      'ta-p4': { left: '5.9%',  top: '51.0%' },
+      'ta-p5': { left: '16.8%', top: '80.6%' },
+      'ta-p6': { left: '34.4%', top: '87.9%' },
+    },
+  },
+  6: {
+    ta: {
+      'ta-p1': { left: '37.2%', top: '78.7%' },
+      'ta-p2': { left: '17.6%', top: '21.9%' },
+      'ta-p3': { left: '35.5%', top: '10.8%' },
+      'ta-p4': { left: '5.0%',  top: '30.1%' },
+      'ta-p5': { left: '17.4%', top: '53.6%' },
+      'ta-p6': { left: '19.3%', top: '85.5%' },
+    },
+  },
+}
+
+// SR2: Team A serves, Team B receives — only store TB (receiving) positions.
+// TA is placed by applyTAServeRow(row) automatically.
+const SR2_FORMATIONS = {
+  1: null,
+  2: null,
+  3: null,
+  4: null,
+  5: null,
+  6: null,
+}
+
 function App() {
   const courtRef = useRef(null)
   const resetDropdownRef = useRef(null)
@@ -14,6 +92,13 @@ function App() {
   const [isSequencesOpen, setIsSequencesOpen] = useState(false)
   const [isRotationsOpen, setIsRotationsOpen] = useState(false)
   const [isAnimating, setIsAnimating] = useState(false)
+  const [rotationFaults, setRotationFaults] = useState(new Set())
+  // ta-p3 = MB1, ta-p6 = MB2; default: p3 at pos 3 (front→MB), p6 at pos 6 (back→LIB)
+  const [taMBLabels, setTaMBLabels] = useState({ 3: 'MB', 6: 'LIB' })
+  const rotationAssignmentRef = useRef({
+    ta: { 1: 'ta-p1', 2: 'ta-p2', 3: 'ta-p3', 4: 'ta-p4', 5: 'ta-p5', 6: 'ta-p6' },
+    tb: { 1: 'tb-p1', 2: 'tb-p2', 3: 'tb-p3', 4: 'tb-p4', 5: 'tb-p5', 6: 'tb-p6' },
+  })
 
   useEffect(() => {
     const handleFullScreenChange = () => {
@@ -48,6 +133,58 @@ function App() {
     document.addEventListener('mousedown', handleClickOutside)
     return () => document.removeEventListener('mousedown', handleClickOutside)
   }, [])
+
+  const ROTATION_CONSTRAINTS = [
+    { a: 2, b: 1, type: 'depth' },
+    { a: 3, b: 6, type: 'depth' },
+    { a: 4, b: 5, type: 'depth' },
+    { a: 2, b: 3, type: 'right' },
+    { a: 3, b: 4, type: 'right' },
+    { a: 1, b: 6, type: 'right' },
+    { a: 6, b: 5, type: 'right' },
+  ]
+
+  const getPlayerCenter = (playerId) => {
+    const court = courtRef.current?.querySelector('.court')
+    const el = document.getElementById(playerId)
+    if (!court || !el) return null
+    const courtRect = court.getBoundingClientRect()
+    const rect = el.getBoundingClientRect()
+    return {
+      x: rect.left + rect.width / 2 - courtRect.left,
+      y: rect.top + rect.height / 2 - courtRect.top,
+    }
+  }
+
+  const checkRotationFaults = () => {
+    const newFaults = new Set()
+
+    const checkTeam = (assignment, depthDir, rightDir) => {
+      for (const { a, b, type } of ROTATION_CONSTRAINTS) {
+        const posA = getPlayerCenter(assignment[a])
+        const posB = getPlayerCenter(assignment[b])
+        if (!posA || !posB) continue
+        const violated =
+          type === 'depth'
+            ? depthDir * posA.x <= depthDir * posB.x
+            : rightDir * posA.y <= rightDir * posB.y
+        if (violated) {
+          newFaults.add(assignment[a])
+          newFaults.add(assignment[b])
+        }
+      }
+    }
+
+    // Team A: net is right (+x = closer to net), bottom of screen is right sideline (+y = more right)
+    checkTeam(rotationAssignmentRef.current.ta, 1, 1)
+    // Team B: net is left (-x = closer to net), top of screen is right sideline (-y = more right)
+    checkTeam(rotationAssignmentRef.current.tb, -1, -1)
+
+    setRotationFaults((prev) => {
+      if (prev.size === newFaults.size && [...prev].every((id) => newFaults.has(id))) return prev
+      return newFaults
+    })
+  }
 
   const handlePointerDown = (event) => {
     const item = event.currentTarget
@@ -125,6 +262,10 @@ function App() {
       item.style.right = 'auto'
       item.style.bottom = 'auto'
       item.style.transform = 'translate(-50%, -50%)'
+
+      if (item.id.startsWith('ta-p') || item.id.startsWith('tb-p')) {
+        checkRotationFaults()
+      }
     }
 
     const stopDragging = () => {
@@ -185,7 +326,18 @@ function App() {
     6: { left: '13%', top: '50%' },
   }
 
+  const BACK_ROW_POSITIONS = new Set([1, 5, 6])
+
+  const updateTAMBLabels = (taAssignment) => {
+    const posOf = (id) => Number(Object.keys(taAssignment).find((k) => taAssignment[k] === id))
+    setTaMBLabels({
+      3: BACK_ROW_POSITIONS.has(posOf('ta-p3')) ? 'LIB' : 'MB',
+      6: BACK_ROW_POSITIONS.has(posOf('ta-p6')) ? 'LIB' : 'MB',
+    })
+  }
+
   const applyTAServeRow = (row) => {
+    const newAssignment = {}
     for (let p = 1; p <= 6; p++) {
       const courtPos = ((p - row) % 6 + 6) % 6 + 1
       const { left, top } = TA_COURT_POS[courtPos]
@@ -196,7 +348,10 @@ function App() {
       el.style.right = 'auto'
       el.style.bottom = 'auto'
       el.style.transform = 'translate(-50%, -50%)'
+      newAssignment[courtPos] = `ta-p${p}`
     }
+    rotationAssignmentRef.current.ta = newAssignment
+    updateTAMBLabels(newAssignment)
   }
 
   // Court positions for team B (right side, players face left toward net)
@@ -212,6 +367,7 @@ function App() {
 
   // CSS defaults = Row 6 (player number matches court position in Row 6)
   const applyTBServeRow = (row) => {
+    const newAssignment = {}
     for (let p = 1; p <= 6; p++) {
       const courtPos = ((p + 5 - row) % 6 + 6) % 6 + 1
       const { left, top } = TB_COURT_POS[courtPos]
@@ -222,7 +378,9 @@ function App() {
       el.style.right = 'auto'
       el.style.bottom = 'auto'
       el.style.transform = 'translate(-50%, -50%)'
+      newAssignment[courtPos] = `tb-p${p}`
     }
+    rotationAssignmentRef.current.tb = newAssignment
   }
 
   const capturePositions = () => {
@@ -259,12 +417,69 @@ function App() {
       }
     }
 
-    console.log('Team A positions:', JSON.stringify(capture('ta'), null, 2))
-    console.log('Team B positions:', JSON.stringify(capture('tb'), null, 2))
-    console.log('Ball position:', JSON.stringify(ballPos, null, 2))
+    const output = JSON.stringify({
+      ta: capture('ta'),
+      tb: capture('tb'),
+      ball: ballPos,
+    }, null, 2)
+
+    navigator.clipboard.writeText(output).then(() => {
+      alert('Positions copied to clipboard!')
+    }).catch(() => {
+      prompt('Copy these positions:', output)
+    })
   }
 
-  const applyServeReceiveBall = () => {
+  // SR1: Team B serves (TB at rotation positions, TA in custom receive formation)
+  // SR2: Team A serves (TA at rotation positions, TB in custom receive formation)
+  const applyFormation = (row, formations, servingTeam) => {
+    if (servingTeam === 'tb') {
+      applyTBServeRow(row)
+      const formation = formations[row]
+      if (formation?.ta) {
+        for (const [id, pos] of Object.entries(formation.ta)) {
+          const el = document.getElementById(id)
+          if (!el) continue
+          el.style.left = pos.left
+          el.style.top = pos.top
+          el.style.right = 'auto'
+          el.style.bottom = 'auto'
+          el.style.transform = 'translate(-50%, -50%)'
+        }
+        const taAssignment = {}
+        for (let p = 1; p <= 6; p++) {
+          taAssignment[((p - row) % 6 + 6) % 6 + 1] = `ta-p${p}`
+        }
+        rotationAssignmentRef.current.ta = taAssignment
+        updateTAMBLabels(taAssignment)
+      } else {
+        applyTAServeRow(row)
+      }
+    } else {
+      applyTAServeRow(row)
+      const formation = formations[row]
+      if (formation?.tb) {
+        for (const [id, pos] of Object.entries(formation.tb)) {
+          const el = document.getElementById(id)
+          if (!el) continue
+          el.style.left = pos.left
+          el.style.top = pos.top
+          el.style.right = 'auto'
+          el.style.bottom = 'auto'
+          el.style.transform = 'translate(-50%, -50%)'
+        }
+        const tbAssignment = {}
+        for (let p = 1; p <= 6; p++) {
+          tbAssignment[((p + 5 - row) % 6 + 6) % 6 + 1] = `tb-p${p}`
+        }
+        rotationAssignmentRef.current.tb = tbAssignment
+      } else {
+        applyTBServeRow(row)
+      }
+    }
+  }
+
+  const applyServeReceiveBallRight = () => {
     const ballEl = document.getElementById('ball')
     if (!ballEl) return
     ballEl.style.left = '105%'
@@ -274,11 +489,32 @@ function App() {
     ballEl.style.transform = 'translate(-50%, -50%)'
   }
 
+  const applyServeReceiveBallLeft = () => {
+    const ballEl = document.getElementById('ball')
+    if (!ballEl) return
+    ballEl.style.left = '-5%'
+    ballEl.style.top = '80%'
+    ballEl.style.right = 'auto'
+    ballEl.style.bottom = 'auto'
+    ballEl.style.transform = 'translate(-50%, -50%)'
+  }
+
+  const DEFAULT_ROTATION_ASSIGNMENT = {
+    ta: { 1: 'ta-p1', 2: 'ta-p2', 3: 'ta-p3', 4: 'ta-p4', 5: 'ta-p5', 6: 'ta-p6' },
+    tb: { 1: 'tb-p1', 2: 'tb-p2', 3: 'tb-p3', 4: 'tb-p4', 5: 'tb-p5', 6: 'tb-p6' },
+  }
+
   const resetPlayers = () => {
     for (let i = 1; i <= 6; i++) {
       resetMarker(`ta-p${i}`)
       resetMarker(`tb-p${i}`)
     }
+    rotationAssignmentRef.current = {
+      ta: { ...DEFAULT_ROTATION_ASSIGNMENT.ta },
+      tb: { ...DEFAULT_ROTATION_ASSIGNMENT.tb },
+    }
+    setRotationFaults(new Set())
+    setTaMBLabels({ 3: 'MB', 6: 'LIB' })
   }
 
   const resetAll = () => {
@@ -297,6 +533,12 @@ function App() {
     const courtBall = document.getElementById('ball')
     if (courtBall) courtBall.style.fontSize = ''
 
+    rotationAssignmentRef.current = {
+      ta: { ...DEFAULT_ROTATION_ASSIGNMENT.ta },
+      tb: { ...DEFAULT_ROTATION_ASSIGNMENT.tb },
+    }
+    setRotationFaults(new Set())
+    setTaMBLabels({ 3: 'MB', 6: 'LIB' })
     setMoveHistory([])
   }
 
@@ -321,6 +563,10 @@ function App() {
     marker.style.right = previousPosition.right
     marker.style.bottom = previousPosition.bottom
     marker.style.transform = previousPosition.transform
+
+    if (previousPosition.id.startsWith('ta-p') || previousPosition.id.startsWith('tb-p')) {
+      checkRotationFaults()
+    }
 
     setMoveHistory((currentHistory) =>
       currentHistory.slice(0, -1)
@@ -530,9 +776,6 @@ function App() {
 
         <div>
           <h1>RefBoard</h1>
-          <p className="app-subtitle">
-            Interactive positioning for volleyball officials
-          </p>
         </div>
       </header>
 
@@ -585,12 +828,12 @@ function App() {
           </div>
 
           {[
-            [1, 'S'], [2, 'OH1'], [3, 'MB1'], [4, 'RS'], [5, 'OH2'], [6, 'MB2'],
+            [1, 'S'], [2, 'OH1'], [3, taMBLabels[3]], [4, 'OPP'], [5, 'OH2'], [6, taMBLabels[6]],
           ].map(([n, label]) => (
             <div
               key={`ta-p${n}`}
               id={`ta-p${n}`}
-              className={`player-marker team-a-player ta-p${n}`}
+              className={`player-marker team-a-player ta-p${n}${rotationFaults.has(`ta-p${n}`) ? ' rotation-fault' : ''}`}
               onPointerDown={handlePointerDown}
             >
               {label}
@@ -598,12 +841,12 @@ function App() {
           ))}
 
           {[
-            [1, 'MB2'], [2, 'S'], [3, 'OH1'], [4, 'MB1'], [5, 'RS'], [6, 'OH2'],
+            [1, 'MB2'], [2, 'S'], [3, 'OH1'], [4, 'MB1'], [5, 'OPP'], [6, 'OH2'],
           ].map(([n, label]) => (
             <div
               key={`tb-p${n}`}
               id={`tb-p${n}`}
-              className={`player-marker team-b-player tb-p${n}`}
+              className={`player-marker team-b-player tb-p${n}${rotationFaults.has(`tb-p${n}`) ? ' rotation-fault' : ''}`}
               onPointerDown={handlePointerDown}
             >
               {label}
@@ -690,15 +933,15 @@ function App() {
               <div className="dropdown-backdrop" onClick={() => setIsRotationsOpen(false)} />
               <div className="reset-dropdown-menu rotation-dropdown-menu">
                 <div className="rotation-col">
-                  <div className="rotation-col-header">Serve</div>
+                  <div className="rotation-col-header">Serve Receive 1</div>
                   {[1, 2, 3, 4, 5, 6].map((row) => (
                     <button
                       key={`r${row}-serve`}
                       className="reset-dropdown-item"
                       onClick={() => {
-                        applyTAServeRow(row)
-                        applyTBServeRow(row)
-                        resetMarker('ball')
+                        applyFormation(row, SR1_FORMATIONS, 'tb')
+                        applyServeReceiveBallRight()
+                        checkRotationFaults()
                         setIsRotationsOpen(false)
                       }}
                     >
@@ -707,13 +950,15 @@ function App() {
                   ))}
                 </div>
                 <div className="rotation-col">
-                  <div className="rotation-col-header">Serve Receive</div>
+                  <div className="rotation-col-header">Serve Receive 2</div>
                   {[1, 2, 3, 4, 5, 6].map((row) => (
                     <button
                       key={`r${row}-sr`}
                       className="reset-dropdown-item"
                       onClick={() => {
-                        applyServeReceiveBall()
+                        applyFormation(row, SR2_FORMATIONS, 'ta')
+                        applyServeReceiveBallLeft()
+                        checkRotationFaults()
                         setIsRotationsOpen(false)
                       }}
                     >
